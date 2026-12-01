@@ -45,12 +45,20 @@ jobs:
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/signing"
-          printf '%s' "${SIGNING_KEYSTORE_B64}" | base64 -d > "$RUNNER_TEMP/signing/jini-release.p12"
-          ls -l "$RUNNER_TEMP/signing/jini-release.p12"
-          # 공용 키(CN=Jini Apps)가 맞는지 먼저 확인합니다.
-          keytool -list -keystore "$RUNNER_TEMP/signing/jini-release.p12" \
+          RAW="$RUNNER_TEMP/signing/release.keystore"
+          printf '%s' "${SIGNING_KEYSTORE_B64}" | base64 -d > "$RAW"
+          ls -l "$RAW"
+          # 공용 키(CN=Jini Apps)가 맞는지 먼저 확인하고, 저장 형식(JKS/PKCS12)에 맞는 확장자로 둡니다.
+          keytool -list -keystore "$RAW" \
             -storepass "${SIGNING_STORE_PASS}" -alias "${SIGNING_KEY_ALIAS}" | tail -5
-          echo "SIGNING_KEY_FILE=$RUNNER_TEMP/signing/jini-release.p12" >> "$GITHUB_ENV"
+          TYPE=$(keytool -list -keystore "$RAW" -storepass "${SIGNING_STORE_PASS}" 2>/dev/null | sed -n 's/^Keystore type: *//p' | head -1)
+          if [ "$TYPE" = "JKS" ]; then
+            FINAL="$RUNNER_TEMP/signing/jini-release.jks"
+          else
+            FINAL="$RUNNER_TEMP/signing/jini-release.p12"
+          fi
+          mv "$RAW" "$FINAL"
+          echo "SIGNING_KEY_FILE=$FINAL" >> "$GITHUB_ENV"
         env:
           SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
           SIGNING_STORE_PASS: ${{ secrets.SIGNING_STORE_PASS }}
