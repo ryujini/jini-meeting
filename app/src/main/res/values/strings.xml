@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 앱 이름은 여기 한 곳만 바꾸면 앱 전체(런처·설정 화면)에 반영됩니다. -->
+    <string name="app_name">지니회의</string>
+</resources>
