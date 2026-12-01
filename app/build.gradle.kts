@@ -19,8 +19,8 @@ android {
         applicationId = "com.jini.meeting"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
 
         // 업데이트 확인에 쓰는 저장소 (설정 화면 → 최신 버전 확인)
         buildConfigField("String", "GITHUB_OWNER", "\"ryujini\"")

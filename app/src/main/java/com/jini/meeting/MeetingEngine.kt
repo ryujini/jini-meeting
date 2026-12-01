@@ -100,35 +100,42 @@ class MeetingEngine(private val context: Context) {
 
     fun start() {
         if (isRunning) return
+        // 모델 다운로드는 포그라운드 서비스가 맡습니다. 여기서는 이미 받아 둔 핵심 모델로
+        // 곧바로 회의를 시작합니다(화자 구분 모델은 없어도 됩니다).
+        if (!modelStore.isCoreReady()) {
+            val message = "음성 인식 모델을 아직 받는 중입니다. 준비되면 바로 회의를 시작할게요"
+            post {
+                listener?.onError(message)
+                listener?.onStopped(message)
+            }
+            return
+        }
         isRunning = true
         segmentQueue.clear()
         partialQueue.clear()
         tracker.reset()
-        post { listener?.onStatus("모델 확인 중…") }
+        post { listener?.onStatus("음성 인식 엔진 불러오는 중… (잠시 걸립니다)") }
 
         session = scope.launch {
             try {
-                if (!modelStore.isReady()) {
-                    post { listener?.onStatus("온디바이스 모델 받는 중… 0%") }
-                    val ok = modelStore.ensureAll { pct, title ->
-                        post { listener?.onStatus("모델 받는 중 · $title · $pct%") }
-                    }
-                    if (!ok) throw IllegalStateException(
-                        "모델을 준비하지 못했습니다. 인터넷 연결을 확인한 뒤 다시 시도해 주세요"
-                    )
-                }
-                if (!isRunning) return@launch
-
-                post { listener?.onStatus("음성 인식 엔진 불러오는 중… (잠시 걸립니다)") }
                 prepareEngines()
                 if (!isRunning) return@launch
 
-                translator.prepare(Lang.KOREAN, targetLang)
-                if (!isRunning) return@launch
+                // 번역 언어팩(수십 MB)은 회의 시작을 막지 않습니다. 한국어 회의(번역 끄기)면
+                // 아예 받지 않고, 다른 언어를 골랐을 때만 뒤에서 미리 준비합니다.
+                if (targetLang != Lang.KOREAN) {
+                    launch { runCatching { translator.prepare(Lang.KOREAN, targetLang) } }
+                }
 
                 startAudio()
                 startWorkers()
-                post { listener?.onStatus("듣는 중 · 화자 구분 A/B/C") }
+                val speakerReady = modelStore.isReady(Models.speaker)
+                post {
+                    listener?.onStatus(
+                        if (speakerReady) "듣는 중 · 화자 구분 A/B/C"
+                        else "듣는 중 · 화자 구분 모델은 뒤에서 받는 중"
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -226,7 +233,7 @@ class MeetingEngine(private val context: Context) {
             )
         }
 
-        if (embedder == null) {
+        if (embedder == null && modelStore.isReady(Models.speaker)) {
             embedder = SpeakerEmbeddingExtractor(
                 config = SpeakerEmbeddingExtractorConfig(
                     model = modelStore.pathOf(Models.speaker).absolutePath,
@@ -453,8 +460,31 @@ class MeetingEngine(private val context: Context) {
         }
     }
 
+    /**
+     * 화자 임베딩 엔진. 화자 구분 모델을 뒤에서 다 받았으면 회의 중이라도 그때부터 씁니다.
+     */
+    private fun embedderNow(): SpeakerEmbeddingExtractor? {
+        embedder?.let { return it }
+        if (!modelStore.isReady(Models.speaker)) return null
+        synchronized(embedLock) {
+            if (embedder == null && modelStore.isReady(Models.speaker)) {
+                embedder = runCatching {
+                    SpeakerEmbeddingExtractor(
+                        config = SpeakerEmbeddingExtractorConfig(
+                            model = modelStore.pathOf(Models.speaker).absolutePath,
+                            numThreads = 1,
+                            debug = false,
+                            provider = "cpu"
+                        )
+                    )
+                }.onFailure { Log.w(TAG, "speaker model not ready yet", it) }.getOrNull()
+            }
+            return embedder
+        }
+    }
+
     private fun embeddingOf(samples: FloatArray): FloatArray? {
-        val engine = embedder ?: return null
+        val engine = embedderNow() ?: return null
         if (samples.size < SAMPLE_RATE / 2) return null
         return try {
             synchronized(embedLock) {

@@ -64,6 +64,15 @@ object Models {
     /** 설정 화면에 차례로 보여 줄 전체 목록. */
     val all: List<ModelFile> = listOf(asr, tokens, speaker, vad)
 
+    /**
+     * 회의를 시작하는 데 꼭 필요한 모델. 음성 인식(asr·tokens)과 폰에 들어 있는 VAD 만 있으면
+     * 화자 구분 모델이 아직 없어도 바로 회의를 시작합니다.
+     */
+    val core: List<ModelFile> = listOf(asr, tokens, vad)
+
+    /** 있어도 되고 없어도 되는 모델(화자 구분). 회의를 막지 않고 뒤에서 받습니다. */
+    val optional: List<ModelFile> = listOf(speaker)
+
     val downloadTotalBytes: Long = all.filter { it.downloadable }.sumOf { it.expectedBytes }
 
     fun byId(id: String): ModelFile? = all.firstOrNull { it.id == id }

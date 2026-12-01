@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +42,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -76,7 +79,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
 private const val SCREEN_MEETING = "meeting"
 private const val SCREEN_SETTINGS = "settings"
 
@@ -87,12 +89,26 @@ fun AppRoot(vm: MeetingViewModel) {
     val models by vm.models.collectAsStateWithLifecycle()
     val modelBusy by vm.modelBusy.collectAsStateWithLifecycle()
     val packs by vm.packs.collectAsStateWithLifecycle()
+    val update by vm.update.collectAsStateWithLifecycle()
+    val modelDownload by ModelDownloadBus.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
     var screen by rememberSaveable { mutableStateOf(SCREEN_MEETING) }
-    var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
+
+    // 다운로드 진행률·"새 버전 준비됨" 알림을 보여 주려면 알림 권한이 필요합니다(안드로이드 13+).
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            val granted = ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -133,38 +149,22 @@ fun AppRoot(vm: MeetingViewModel) {
             currentVersion = BuildConfig.VERSION_NAME,
             models = models,
             modelBusy = modelBusy,
-            updateState = updateState,
+            modelLabel = modelDownload.label,
+            update = update,
             packStatus = packs,
             onBack = { screen = SCREEN_MEETING },
-            onCheckUpdate = {
-                updateState = UpdateUiState.Checking
-                scope.launch {
-                    val checker = VersionChecker(
-                        BuildConfig.VERSION_NAME,
-                        BuildConfig.GITHUB_OWNER,
-                        BuildConfig.GITHUB_REPO
-                    )
-                    updateState = checker.check().fold(
-                        onSuccess = { UpdateUiState.Done(it) },
-                        onFailure = { error ->
-                            UpdateUiState.Failed(
-                                if (error is VersionChecker.NoReleaseException) {
-                                    "아직 GitHub 에 올린 릴리스가 없습니다 (개발 빌드 v${BuildConfig.VERSION_NAME})"
-                                } else {
-                                    "확인하지 못했습니다: ${error.message ?: "네트워크 오류"}"
-                                }
-                            )
-                        }
-                    )
-                }
-            },
+            onCheckUpdate = { vm.checkForUpdate() },
+            onInstallUpdate = { vm.installUpdate() },
             onOpenUrl = openUrl,
             onDownloadModels = { vm.downloadMissingModels() },
             onDeleteModel = { vm.deleteModel(it) },
             onPreparePack = { source, target -> vm.prepareTranslationPack(source, target) }
         )
+        UpdateOfferDialog(update, onUpdate = { vm.installUpdate() }, onLater = { vm.laterUpdate() })
         return
     }
+
+    UpdateOfferDialog(update, onUpdate = { vm.installUpdate() }, onLater = { vm.laterUpdate() })
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -213,6 +213,7 @@ fun AppRoot(vm: MeetingViewModel) {
                 .background(MaterialTheme.colorScheme.background)
         ) {
             if (state.running) RecordingBanner(state.level)
+            if (modelDownload.running && !state.running) ModelDownloadBanner(modelDownload)
             TranscriptPane(
                 lines = state.lines,
                 targetLang = state.targetLang,
@@ -253,4 +254,65 @@ private fun RecordingBanner(level: Float) {
         )
     }
     Spacer(Modifier.height(2.dp))
+}
+
+/**
+ * 다 받아 둔 새 버전이 있으면 묻는 창.
+ * "업데이트" → 기다림 없이 바로 설치 화면, "나중에" → 이 버전은 다시 묻지 않습니다.
+ */
+@Composable
+private fun UpdateOfferDialog(update: AppUpdateUi, onUpdate: () -> Unit, onLater: () -> Unit) {
+    val version = update.offerVersion ?: return
+    AlertDialog(
+        onDismissRequest = onLater,
+        title = { Text("새 버전(v$version)이 준비됐어요") },
+        text = {
+            Column {
+                Text("지금 바로 업데이트할까요? 미리 받아 두어서 기다리지 않아도 됩니다.")
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "'나중에'를 누르면 이 버전은 다시 묻지 않습니다. 설정 › 최신 버전에서 언제든 설치할 수 있어요.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onUpdate) { Text("업데이트") }
+        },
+        dismissButton = {
+            TextButton(onClick = onLater) { Text("나중에") }
+        }
+    )
+}
+
+/** 모델을 백그라운드로 받는 동안 회의 화면 위에 보여 주는 얇은 진행 띠. */
+@Composable
+private fun ModelDownloadBanner(download: ModelDownloadState) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                download.label.ifBlank { "모델 준비 중…" },
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        LinearProgressIndicator(
+            progress = { download.percent ?: 0f },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+        )
+    }
 }

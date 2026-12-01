@@ -34,6 +34,14 @@ class ModelStore(private val context: Context) {
     /** 세션을 시작할 수 있는지 (모든 모델이 준비됨). */
     fun isReady(): Boolean = Models.all.all { isReady(it) }
 
+    /**
+     * 회의를 시작할 수 있는지 (핵심 모델만 준비됨). 화자 구분 모델은 없어도 회의는 시작합니다.
+     */
+    fun isCoreReady(): Boolean = Models.core.all { isReady(it) }
+
+    /** 아직 받아야 하는 핵심 모델들. */
+    fun coreMissing(): List<ModelFile> = Models.core.filter { !isReady(it) }
+
     /** 아직 받아야 하는 모델들. */
     fun missing(): List<ModelFile> = Models.all.filter { !isReady(it) }
 
@@ -46,29 +54,43 @@ class ModelStore(private val context: Context) {
      * @param onProgress (percent 0..100, 현재 파일 이름). 완료하면 100.
      */
     suspend fun ensureAll(onProgress: (Int, String) -> Unit = { _, _ -> }): Boolean =
-        withContext(Dispatchers.IO) {
-            if (!dir.isDirectory && !dir.mkdirs()) {
-                Log.e(TAG, "cannot create ${dir.absolutePath}")
+        ensureFiles(Models.all) { done, total, title ->
+            val overall = ((done * 100) / total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+            onProgress(overall, title)
+        }
+
+    /**
+     * 주어진 모델들만 차례로 준비합니다(이미 유효하게 받아 둔 파일은 다시 받지 않습니다).
+     *
+     * @param files 준비할 모델 목록(핵심 모델만, 화자 구분만 등)
+     * @param onProgress (받은 바이트, 전체 바이트, 현재 파일 이름)
+     */
+    suspend fun ensureFiles(
+        files: List<ModelFile>,
+        onProgress: (Long, Long, String) -> Unit = { _, _, _ -> }
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!dir.isDirectory && !dir.mkdirs()) {
+            Log.e(TAG, "cannot create ${dir.absolutePath}")
+            return@withContext false
+        }
+        val todo = files.filter { !isReady(it) }
+        if (todo.isEmpty()) return@withContext true
+        val totalBytes = todo.sumOf { it.expectedBytes }.coerceAtLeast(1L)
+        var doneBytes = 0L
+        for (file in todo) {
+            val ok = ensure(file) { pct ->
+                val part = file.expectedBytes * pct / 100
+                onProgress(doneBytes + part, totalBytes, file.title)
+            }
+            if (!ok) {
+                Log.e(TAG, "prepare failed: ${file.id}")
                 return@withContext false
             }
-            val todo = missing()
-            val totalBytes = todo.sumOf { it.expectedBytes }.coerceAtLeast(1L)
-            var doneBytes = 0L
-            for (file in todo) {
-                val ok = ensure(file) { pct ->
-                    val part = file.expectedBytes * pct / 100
-                    val overall = ((doneBytes + part) * 100 / totalBytes).toInt().coerceIn(0, 100)
-                    onProgress(overall, file.title)
-                }
-                if (!ok) {
-                    Log.e(TAG, "prepare failed: ${file.id}")
-                    return@withContext false
-                }
-                doneBytes += file.expectedBytes
-            }
-            onProgress(100, "준비 완료")
-            true
+            doneBytes += file.expectedBytes
+            onProgress(doneBytes, totalBytes, file.title)
         }
+        true
+    }
 
     suspend fun ensure(file: ModelFile, onProgress: (Int) -> Unit = {}): Boolean =
         withContext(Dispatchers.IO) {

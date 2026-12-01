@@ -35,14 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** 설정 화면의 "최신 버전 확인" 상태. */
-sealed interface UpdateUiState {
-    data object Idle : UpdateUiState
-    data object Checking : UpdateUiState
-    data class Done(val info: UpdateInfo) : UpdateUiState
-    data class Failed(val message: String) : UpdateUiState
-}
-
+/** 설정 화면의 "최신 버전 확인" 상태는 [AppUpdateUi] 를 그대로 씁니다. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -50,10 +43,12 @@ fun SettingsScreen(
     currentVersion: String,
     models: List<ModelItemState>,
     modelBusy: Boolean,
-    updateState: UpdateUiState,
+    modelLabel: String,
+    update: AppUpdateUi,
     packStatus: Map<String, Boolean>,
     onBack: () -> Unit,
     onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onDownloadModels: () -> Unit,
     onDeleteModel: (ModelFile) -> Unit,
@@ -89,8 +84,11 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Button(onClick = onCheckUpdate, enabled = updateState !is UpdateUiState.Checking) {
-                        if (updateState is UpdateUiState.Checking) {
+                    Button(
+                        onClick = onCheckUpdate,
+                        enabled = !update.checking && !update.downloading
+                    ) {
+                        if (update.checking) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
@@ -98,51 +96,65 @@ fun SettingsScreen(
                             )
                             Spacer(Modifier.size(8.dp))
                         }
-                        Text(if (updateState is UpdateUiState.Checking) "확인 중…" else "최신 버전 확인")
+                        Text(if (update.checking) "확인 중…" else "최신 버전 확인")
+                    }
+                    if (update.readyVersion != null) {
+                        Spacer(Modifier.size(8.dp))
+                        Button(onClick = onInstallUpdate) {
+                            Text("지금 설치")
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                when (updateState) {
-                    is UpdateUiState.Idle -> Text(
-                        "GitHub Releases 에서 새 버전을 확인합니다",
+                if (update.downloading) {
+                    Text(
+                        update.label.ifBlank { "새 버전 준비 중…" },
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { update.percent ?: 0f },
+                        modifier = Modifier.fillMaxWidth().height(4.dp)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+                when {
+                    update.readyVersion != null -> {
+                        Text(
+                            "새 버전 v${update.readyVersion} 이 준비됐어요. 기다림 없이 바로 설치할 수 있습니다.",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    update.upToDate -> Text(
+                        "최신 버전입니다 (v$currentVersion)",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    is UpdateUiState.Checking -> Unit
+                    update.downloading -> Unit
 
-                    is UpdateUiState.Done -> {
-                        val info = updateState.info
-                        if (info.hasUpdate) {
-                            Text(
-                                "새 버전 v${info.latestVersion} 이 있습니다",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Button(onClick = { onOpenUrl(info.releaseUrl) }) {
-                                Text("업데이트 열기")
-                            }
-                        } else {
-                            Text(
-                                "최신 버전입니다 (v${info.latestVersion})",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (info.releaseUrl.isNotBlank()) {
-                                TextButton(onClick = { onOpenUrl(info.releaseUrl) }) {
-                                    Text("릴리스 페이지 열기")
-                                }
-                            }
-                        }
-                    }
+                    update.checking -> Unit
 
-                    is UpdateUiState.Failed -> Text(
-                        updateState.message,
+                    update.error != null -> Text(
+                        update.error,
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.error
                     )
+
+                    else -> Text(
+                        "GitHub Releases 에서 새 버전을 확인합니다",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (update.releaseUrl.isNotBlank()) {
+                    TextButton(onClick = { onOpenUrl(update.releaseUrl) }) {
+                        Text("릴리스 페이지 열기")
+                    }
                 }
             }
 
@@ -162,7 +174,13 @@ fun SettingsScreen(
                     enabled = !modelBusy,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (modelBusy) "내려받는 중…" else "부족한 모델 모두 받기")
+                    Text(
+                        if (modelBusy) {
+                            modelLabel.ifBlank { "내려받는 중…" }
+                        } else {
+                            "부족한 모델 모두 받기"
+                        }
+                    )
                 }
             }
 

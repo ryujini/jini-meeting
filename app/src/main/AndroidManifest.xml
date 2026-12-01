@@ -4,6 +4,14 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 음성 모델(약 256MB)·새 버전 APK 를 화면이 꺼져도 끝까지 받도록 포그라운드 서비스로 받습니다. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 안드로이드 13+ 에서 다운로드 진행률을 알림바에 보여 주려면 필요합니다. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 앱이 미리 받아 둔 새 버전 APK 의 설치 화면을 바로 여는 데 필요합니다.
+         (폰 설정에서 '이 출처의 앱 설치'를 한 번 허용해야 설치됩니다) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <uses-feature
         android:name="android.hardware.microphone"
@@ -26,6 +34,29 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 온디바이스 음성 모델을 백그라운드로 받습니다(핵심 모델 먼저, 화자 구분은 이어서). -->
+        <service
+            android:name=".ModelDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 새 버전 확인·미리 받기: 앱이 시작될 때 조용히 돌며 APK 를 받아 둡니다. -->
+        <service
+            android:name=".UpdateService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 미리 받아 둔 새 버전 APK(cacheDir/updates)를 설치 화면에 안전한 주소로 넘깁니다. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>
