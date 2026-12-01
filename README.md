@@ -99,4 +99,4 @@ gradle :app:assembleRelease
 ## 라이선스
 
 - sherpa-onnx (Apache-2.0), SenseVoice (모델 라이선스는 배포처 참고), 3D-Speaker (Apache-2.0),
-  Google ML Kit (Google 약관). 앱 코드는 사설 저장소 규칙을 따릅니다.
+  Google ML Kit (Google 약관). 앱 코드 © 류지니.
