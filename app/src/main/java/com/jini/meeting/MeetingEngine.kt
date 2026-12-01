@@ -485,7 +485,13 @@ class MeetingEngine(private val context: Context) {
         return text.take(300)
     }
 
+    @Volatile
+    private var levelTick = 0
+
     private fun postLevel(block: FloatArray) {
+        // 화면 갱신은 초당 30번이면 충분합니다(32ms 블록마다 보내면 과합니다).
+        levelTick++
+        if (levelTick % 5 != 0) return
         var sum = 0.0
         for (v in block) sum += v.toDouble() * v
         val rms = sqrt(sum / block.size).toFloat()
