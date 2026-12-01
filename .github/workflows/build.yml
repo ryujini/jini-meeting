@@ -1,0 +1,115 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read APP_VERSION from Gradle
+        run: |
+          VER=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
+          echo "Detected APP_VERSION=$VER"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-34 build-tools;34.0.0'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Decode release signing key
+        run: |
+          set -e
+          if [ -z "${SIGNING_KEYSTORE_B64}" ]; then
+            echo "::error::SIGNING_KEYSTORE_B64 secret 이 없습니다. 지니 앱 공용 서명키('jini-release')가 없으면 업데이트 설치가 깨지므로 빌드를 중단합니다."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/signing"
+          printf '%s' "${SIGNING_KEYSTORE_B64}" | base64 -d > "$RUNNER_TEMP/signing/jini-release.p12"
+          ls -l "$RUNNER_TEMP/signing/jini-release.p12"
+          # 공용 키(CN=Jini Apps)가 맞는지 먼저 확인합니다.
+          keytool -list -keystore "$RUNNER_TEMP/signing/jini-release.p12" \
+            -storepass "${SIGNING_STORE_PASS}" -alias "${SIGNING_KEY_ALIAS}" | tail -5
+          echo "SIGNING_KEY_FILE=$RUNNER_TEMP/signing/jini-release.p12" >> "$GITHUB_ENV"
+        env:
+          SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          SIGNING_STORE_PASS: ${{ secrets.SIGNING_STORE_PASS }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASS: ${{ secrets.SIGNING_KEY_PASS }}
+
+      - name: Unit tests
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Build release APK
+        env:
+          SIGNING_STORE_PASS: ${{ secrets.SIGNING_STORE_PASS }}
+          SIGNING_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASS: ${{ secrets.SIGNING_KEY_PASS }}
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Collect APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk "out/jini-meeting-v${APP_VERSION}.apk"
+          ls -l out
+
+      - name: Verify APK identity
+        run: |
+          set -e
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          APK="out/jini-meeting-v${APP_VERSION}.apk"
+          "$BT/aapt2" dump badging "$APK" | head -5
+          "$BT/apksigner" verify --print-certs "$APK" | head -5
+          FPR=$("$BT/apksigner" verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1)
+          echo "서명 SHA-256: $FPR"
+          if [ "$FPR" != "4ef694473149b386435b47247aa2804ccde50bcc74dabdaf4bc033cebff7af2a" ]; then
+            echo "::error::서명 인증서가 지니 앱 공용 키가 아닙니다 ($FPR)"
+            exit 1
+          fi
+          echo "SIGNING_CERT_SHA256=$FPR" >> "$GITHUB_ENV"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jini-meeting-apk
+          path: out/jini-meeting-v${{ env.APP_VERSION }}.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          name: 지니회의 v${{ env.APP_VERSION }}
+          body: |
+            회의용 온디바이스 실시간 자막·화자 구분·번역 — **지니회의 v${{ env.APP_VERSION }}**
+
+            - **완전 무료 온디바이스**: 음성 인식(SenseVoice Small), 화자 구분(3D-Speaker), 번역(ML Kit)이
+              모두 폰 안에서 돌아갑니다. 유료 API 키도 서버도 없습니다.
+            - **좌우 자막판**: 왼쪽에 원문과 화자(A/B/C), 오른쪽에 같은 줄의 번역.
+            - **번역 언어 버튼**: 한국어 / 일본어 / 영어 / 중국어를 회의 중에 바꿔도 지난 발화까지 다시 번역됩니다.
+            - **회의록 복사·저장**, **환경설정**에서 모델·언어팩 상태와 최신 버전 확인.
+
+            **설치**: 처음 실행할 때 음성 인식·화자 모델(약 256MB)을 한 번 내려받습니다(이어받기 지원).
+
+            **서명 인증서 SHA-256**: ${{ env.SIGNING_CERT_SHA256 }}
+          files: out/jini-meeting-v${{ env.APP_VERSION }}.apk
+          fail_on_unmatched_files: true
