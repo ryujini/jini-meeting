@@ -1,7 +1,9 @@
 package com.jini.meeting
 
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -161,7 +163,9 @@ class HistoryLayoutTest {
             }
         }
         compose.onNodeWithText("회의를 시작하겠습니다").assertExists()
-        compose.onNodeWithText("Let's start the meeting").assertExists()
+        // v1.0.3은 한국어 전용: 저장된 번역이 있어도 화면에는 원문만 보입니다.
+        compose.onAllNodesWithText("Let's start the meeting").assertCountEquals(0)
+        compose.onNodeWithText("회의 내용 · 화자").assertExists()
         compose.onNodeWithText("녹음 저장").assertExists()
         compose.onNodeWithText("자막 저장").assertExists()
         // 녹음 파일이 없으면 그 사실을 알려 줍니다.
