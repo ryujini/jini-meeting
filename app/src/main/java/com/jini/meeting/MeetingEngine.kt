@@ -92,6 +92,13 @@ class MeetingEngine(private val context: Context) {
     @Volatile
     private var audioRecord: AudioRecord? = null
 
+    /**
+     * 마이크에서 읽은 소리(16kHz 16bit PCM)를 녹음 파일에 넘기는 곳.
+     * 회의 중이면 [MeetingSession] 이 `audio.wav` 에 덧붙여 씁니다.
+     */
+    @Volatile
+    var pcmSink: ((ShortArray, Int) -> Unit)? = null
+
     @Volatile
     var isRunning: Boolean = false
         private set
@@ -273,6 +280,9 @@ class MeetingEngine(private val context: Context) {
                         break
                     }
                     if (read == 0) continue
+
+                    // 녹음 파일에 소리를 그대로 남깁니다(인식과 별개로 항상 저장).
+                    runCatching { pcmSink?.invoke(raw, read) }
 
                     val block = FloatArray(read) { raw[it] / 32768f }
                     postLevel(block)

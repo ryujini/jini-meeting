@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -78,9 +80,18 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    /** 알림의 '회의 끝내기' 등으로 앱을 다시 열었을 때 화면을 새로 고칩니다. */
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshHistory()
+    }
 }
+
 private const val SCREEN_MEETING = "meeting"
 private const val SCREEN_SETTINGS = "settings"
+private const val SCREEN_HISTORY = "history"
+private const val SCREEN_DETAIL = "detail"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,6 +101,8 @@ fun AppRoot(vm: MeetingViewModel) {
     val modelBusy by vm.modelBusy.collectAsStateWithLifecycle()
     val packs by vm.packs.collectAsStateWithLifecycle()
     val update by vm.update.collectAsStateWithLifecycle()
+    val history by vm.history.collectAsStateWithLifecycle()
+    val detail by vm.detail.collectAsStateWithLifecycle()
     val modelDownload by ModelDownloadBus.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -143,31 +156,114 @@ fun AppRoot(vm: MeetingViewModel) {
         }
     }
 
-    if (screen == SCREEN_SETTINGS) {
-        SettingsScreen(
-            appName = context.getString(R.string.app_name),
-            currentVersion = BuildConfig.VERSION_NAME,
-            models = models,
-            modelBusy = modelBusy,
-            modelLabel = modelDownload.label,
-            update = update,
-            packStatus = packs,
-            onBack = { screen = SCREEN_MEETING },
-            onCheckUpdate = { vm.checkForUpdate() },
-            onInstallUpdate = { vm.installUpdate() },
-            onOpenUrl = openUrl,
-            onDownloadModels = { vm.downloadMissingModels() },
-            onDeleteModel = { vm.deleteModel(it) },
-            onPreparePack = { source, target -> vm.prepareTranslationPack(source, target) }
+    val openHistory: () -> Unit = {
+        vm.refreshHistory()
+        screen = SCREEN_HISTORY
+    }
+
+    // 뒤로 가기: 상세 → 목록 → 회의 화면 순서로 돌아갑니다.
+    BackHandler(enabled = screen != SCREEN_MEETING) {
+        when (screen) {
+            SCREEN_DETAIL -> {
+                vm.closeDetail()
+                screen = SCREEN_HISTORY
+            }
+            SCREEN_HISTORY -> screen = SCREEN_MEETING
+            SCREEN_SETTINGS -> screen = SCREEN_MEETING
+            else -> screen = SCREEN_MEETING
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        when (screen) {
+            SCREEN_SETTINGS -> SettingsScreen(
+                appName = context.getString(R.string.app_name),
+                currentVersion = BuildConfig.VERSION_NAME,
+                models = models,
+                modelBusy = modelBusy,
+                modelLabel = modelDownload.label,
+                update = update,
+                packStatus = packs,
+                onBack = { screen = SCREEN_MEETING },
+                onCheckUpdate = { vm.checkForUpdate() },
+                onInstallUpdate = { vm.installUpdate() },
+                onOpenUrl = openUrl,
+                onDownloadModels = { vm.downloadMissingModels() },
+                onDeleteModel = { vm.deleteModel(it) },
+                onPreparePack = { source, target -> vm.prepareTranslationPack(source, target) }
+            )
+
+            SCREEN_HISTORY -> HistoryScreen(
+                meetings = history,
+                onBack = { screen = SCREEN_MEETING },
+                onOpen = { id ->
+                    vm.openMeeting(id)
+                    screen = SCREEN_DETAIL
+                }
+            )
+
+            SCREEN_DETAIL -> {
+                val record = detail.record
+                MeetingDetailScreen(
+                    record = record,
+                    audioFile = detail.audio,
+                    loading = detail.loading,
+                    onBack = {
+                        vm.closeDetail()
+                        screen = SCREEN_HISTORY
+                    },
+                    onDelete = {
+                        record?.let {
+                            vm.deleteMeeting(it.id)
+                            screen = SCREEN_HISTORY
+                        }
+                    },
+                    onExportAudio = { vm.exportDetailAudio() },
+                    onExportText = { vm.exportDetailText() },
+                    onShareAudio = { vm.shareDetailAudio() }
+                )
+            }
+
+            else -> MeetingScaffold(
+                state = state,
+                modelDownload = modelDownload,
+                onOpenHistory = openHistory,
+                onOpenSettings = { vm.refreshModels(); screen = SCREEN_SETTINGS },
+                onSelectTarget = { vm.selectTarget(it) },
+                onToggleRecording = onToggleRecording,
+                onCopy = { vm.copyTranscript() },
+                onSave = { vm.saveTranscript() },
+                onClear = { vm.clearTranscript() }
+            )
+        }
+
+        SnackbarHost(
+            hostState = snackbar,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = if (screen == SCREEN_MEETING) 132.dp else 12.dp)
         )
-        UpdateOfferDialog(update, onUpdate = { vm.installUpdate() }, onLater = { vm.laterUpdate() })
-        return
     }
 
     UpdateOfferDialog(update, onUpdate = { vm.installUpdate() }, onLater = { vm.laterUpdate() })
+}
 
+/** 회의 화면(자막판 + 아래쪽 조작부). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MeetingScaffold(
+    state: MeetingUiState,
+    modelDownload: ModelDownloadState,
+    onOpenHistory: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onSelectTarget: (String) -> Unit,
+    onToggleRecording: () -> Unit,
+    onCopy: () -> Unit,
+    onSave: () -> Unit,
+    onClear: () -> Unit
+) {
+    val context = LocalContext.current
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = {
@@ -186,7 +282,10 @@ fun AppRoot(vm: MeetingViewModel) {
                     }
                 },
                 actions = {
-                    IconButton(onClick = { vm.refreshModels(); screen = SCREEN_SETTINGS }) {
+                    IconButton(onClick = onOpenHistory) {
+                        Icon(Icons.Filled.History, contentDescription = "회의 기록")
+                    }
+                    IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Filled.Settings, contentDescription = "환경설정")
                     }
                 },
@@ -198,11 +297,11 @@ fun AppRoot(vm: MeetingViewModel) {
         bottomBar = {
             MeetingBottomBar(
                 state = state,
-                onSelectTarget = { vm.selectTarget(it) },
+                onSelectTarget = onSelectTarget,
                 onToggleRecording = onToggleRecording,
-                onCopy = { vm.copyTranscript() },
-                onSave = { vm.saveTranscript() },
-                onClear = { vm.clearTranscript() }
+                onCopy = onCopy,
+                onSave = onSave,
+                onClear = onClear
             )
         }
     ) { padding ->
@@ -245,7 +344,7 @@ private fun RecordingBanner(level: Float) {
                 .size(8.dp)
                 .background(Color(0xFFEF4444).copy(alpha = pulse), CircleShape)
         )
-        Text("녹음 중", fontSize = 11.sp, color = Color(0xFFEF4444))
+        Text("녹음 중 · 저장 중", fontSize = 11.sp, color = Color(0xFFEF4444))
         LinearProgressIndicator(
             progress = { (level * 6f).coerceIn(0f, 1f) },
             modifier = Modifier

@@ -7,6 +7,9 @@
     <!-- 음성 모델(약 256MB)·새 버전 APK 를 화면이 꺼져도 끝까지 받도록 포그라운드 서비스로 받습니다. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 회의 중에는 마이크를 계속 쓰므로 마이크 유형 포그라운드 서비스가 필요합니다(안드로이드 14+).
+         다른 앱으로 가거나 화면이 꺼져도 녹음·자막이 끊기지 않습니다. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- 안드로이드 13+ 에서 다운로드 진행률을 알림바에 보여 주려면 필요합니다. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 앱이 미리 받아 둔 새 버전 APK 의 설치 화면을 바로 여는 데 필요합니다.
@@ -34,6 +37,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 회의가 도는 동안 마이크 녹음·음성 인식·자막 저장을 계속합니다(다른 앱으로 가도 유지). -->
+        <service
+            android:name=".MeetingSessionService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <!-- 온디바이스 음성 모델을 백그라운드로 받습니다(핵심 모델 먼저, 화자 구분은 이어서). -->
         <service

@@ -1,7 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 미리 받아 둔 새 버전 APK 를 설치 화면에 FileProvider 로 안전하게 넘길 때 열어 줄 폴더 -->
+<!--
+  FileProvider 로 열어 줄 폴더
+  - updates/  : 미리 받아 둔 새 버전 APK 를 설치 화면에 넘길 때
+  - meetings/ : 저장된 회의 녹음(audio.wav)을 공유할 때
+-->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path
         name="updates"
         path="updates/" />
+    <files-path
+        name="meetings"
+        path="meetings/" />
 </paths>

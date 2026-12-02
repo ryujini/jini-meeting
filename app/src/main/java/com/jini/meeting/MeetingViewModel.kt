@@ -1,11 +1,9 @@
 package com.jini.meeting
 
 import android.app.Application
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,16 +19,6 @@ data class ModelItemState(
 ) {
     val progress: Float get() = (bytes.toFloat() / file.expectedBytes).coerceIn(0f, 1f)
 }
-
-data class MeetingUiState(
-    val running: Boolean = false,
-    val status: String = "마이크 버튼을 누르고 회의를 시작하세요",
-    val targetLang: String = Lang.KOREAN,
-    val lines: List<TranscriptLine> = emptyList(),
-    val error: String? = null,
-    val level: Float = 0f,
-    val notice: String? = null
-)
 
 /** 앱 화면의 새 버전 상태(다이얼로그·설정 화면이 함께 봅니다). */
 data class AppUpdateUi(
@@ -49,17 +37,27 @@ data class AppUpdateUi(
     val installing: Boolean = false
 )
 
+/** 회의 기록 화면에서 여는 회의 하나. */
+data class MeetingDetailState(
+    val record: MeetingRecord? = null,
+    val audio: File? = null,
+    val loading: Boolean = false,
+    val missing: Boolean = false
+)
+
 /**
- * 화면과 엔진을 잇습니다. 엔진은 폰 안에서만 돌고, 여기서는 화면에 보여 줄 상태(자막 목록,
- * 번역 언어, 모델 상태)를 관리합니다.
+ * 화면과 회의 세션을 잇습니다.
+ *
+ * 진행 중인 회의(마이크·자막·녹음)는 [MeetingSession] 이 들고 있으므로, 화면(ViewModel)이
+ * 사라져도 회의는 끊기지 않습니다. 여기서는 화면 상태·모델·업데이트·회의 기록만 다룹니다.
  */
 class MeetingViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val engine = MeetingEngine(application)
-    private val store = TranscriptStore()
+    private val app: Application = application
+    private val store = MeetingStore.forApp(application)
 
-    private val _state = MutableStateFlow(MeetingUiState(targetLang = Lang.KOREAN))
-    val state: StateFlow<MeetingUiState> = _state.asStateFlow()
+    /** 회의 화면 상태는 세션이 하나로 들고 있습니다(화면이 다시 만들어져도 그대로 이어짐). */
+    val state: StateFlow<MeetingUiState> = MeetingSession.state
 
     private val _models = MutableStateFlow<List<ModelItemState>>(emptyList())
     val models: StateFlow<List<ModelItemState>> = _models.asStateFlow()
@@ -75,62 +73,37 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
     private val _update = MutableStateFlow(AppUpdateUi())
     val update: StateFlow<AppUpdateUi> = _update.asStateFlow()
 
+    /** 회의 기록 목록 */
+    private val _history = MutableStateFlow<List<MeetingSummary>>(emptyList())
+    val history: StateFlow<List<MeetingSummary>> = _history.asStateFlow()
+
+    /** 회의 기록에서 연 회의 하나 */
+    private val _detail = MutableStateFlow(MeetingDetailState())
+    val detail: StateFlow<MeetingDetailState> = _detail.asStateFlow()
+
     /** 시작 버튼을 눌렀는데 핵심 모델을 아직 받는 중일 때(다 받으면 자동으로 시작). */
     private var pendingStart = false
 
-    private var translating = false
-
     init {
-        engine.listener = object : MeetingEngine.Listener {
-            override fun onStatus(status: String) {
-                _state.value = _state.value.copy(status = status, running = engine.isRunning)
-            }
-
-            override fun onPartial(
-                speaker: String,
-                original: String,
-                translation: String,
-                sourceLang: String
-            ) {
-                store.upsertPartial(speaker, original, sourceLang, _state.value.targetLang, translation)
-                publish()
-            }
-
-            override fun onFinal(
-                speaker: String,
-                original: String,
-                translation: String,
-                sourceLang: String,
-                durationMs: Int
-            ) {
-                store.addFinal(speaker, original, sourceLang, translation, _state.value.targetLang, durationMs)
-                publish()
-                // 방금 언어를 바꿨다면 이전 줄이 아직 번역되지 않았을 수 있습니다.
-                ensureTranslated(_state.value.targetLang)
-            }
-
-            override fun onLevel(level: Float) {
-                _state.value = _state.value.copy(level = level)
-            }
-
-            override fun onError(message: String) {
-                _state.value = _state.value.copy(error = message, notice = message)
-            }
-
-            override fun onStopped(reason: String) {
-                _state.value = _state.value.copy(
-                    running = false,
-                    level = 0f,
-                    status = reason
-                )
-            }
-        }
+        MeetingSession.attach(application)
         refreshModels()
         watchModelDownload()
         watchUpdate()
         autoCheckUpdate()
         // 모델이 없으면 앱을 열자마자 백그라운드로 받기 시작합니다(다른 앱을 열어도 계속).
-        ModelDownloadService.ensureModelsIfNeeded(getApplication())
+        ModelDownloadService.ensureModelsIfNeeded(app)
+        // 회의 도중에 앱이 꺼졌던 기록을 마무리해 목록에 남깁니다.
+        viewModelScope.launch(Dispatchers.IO) {
+            val recovered = store.recoverUnfinished(skipId = MeetingSession.currentMeetingId())
+            withContext(Dispatchers.Main) {
+                refreshHistory()
+                if (recovered > 0) {
+                    MeetingSession.notice(
+                        "저장되지 않고 남아 있던 회의 ${recovered}건을 회의 기록에 마저 저장했습니다"
+                    )
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------ 모델 백그라운드 다운로드
@@ -142,8 +115,8 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
                 when {
                     bus.running -> {
                         _modelBusy.value = true
-                        if (!engine.isRunning) {
-                            _state.value = _state.value.copy(status = bus.label)
+                        if (!MeetingSession.isRunning()) {
+                            MeetingSession.setStatus(bus.label)
                         }
                     }
                     else -> {
@@ -152,12 +125,12 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 // 핵심 모델이 준비됐고 사용자가 시작을 눌러 뒀으면 기다리지 않고 바로 시작합니다.
-                if (bus.coreReady && pendingStart && !engine.isRunning) {
-                    startEngine()
+                if (bus.coreReady && pendingStart && !MeetingSession.isRunning()) {
+                    startSession()
                 }
                 bus.message?.let { message ->
                     ModelDownloadBus.consumeMessage()
-                    _state.value = _state.value.copy(notice = message)
+                    MeetingSession.notice(message)
                 }
             }
         }
@@ -166,142 +139,145 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
     // ------------------------------------------------------------------ 회의
 
     fun toggleRecording() {
-        if (engine.isRunning) {
-            engine.stop()
-            _state.value = _state.value.copy(running = false, level = 0f)
-        } else if (!engine.modelStore.isCoreReady()) {
+        if (MeetingSession.isRunning()) {
+            MeetingSessionService.stop(app)
+        } else if (!MeetingSession.modelStore(app).isCoreReady()) {
             // 처음 한 번은 모델을 받아야 합니다. 받는 동안 화면이 막히지 않고,
             // 다 받으면(핵심 모델이 준비되면) 회의가 저절로 시작됩니다.
             pendingStart = true
-            _state.value = _state.value.copy(
-                running = false,
-                error = null,
-                notice = null,
-                status = "음성 모델을 백그라운드로 받는 중입니다. 준비되면 바로 시작할게요"
-            )
-            ModelDownloadService.ensureModels(getApplication())
+            MeetingSession.setStatus("음성 모델을 백그라운드로 받는 중입니다. 준비되면 바로 시작할게요")
+            ModelDownloadService.ensureModels(app)
         } else {
-            startEngine()
+            startSession()
         }
     }
 
-    private fun startEngine() {
+    /** 포그라운드 서비스를 띄워 회의를 시작합니다(서비스가 없으면 화면 안에서 바로 시작). */
+    private fun startSession() {
         pendingStart = false
-        _state.value = _state.value.copy(running = true, error = null, notice = null)
-        engine.targetLang = _state.value.targetLang
-        engine.start()
+        if (MeetingSessionService.start(app)) return
+        if (!MeetingSession.begin(app)) {
+            MeetingSession.setStatus("회의를 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요")
+        }
     }
 
-    fun selectTarget(lang: String) {
-        if (lang == _state.value.targetLang) return
-        _state.value = _state.value.copy(targetLang = lang)
-        engine.targetLang = lang
+    fun selectTarget(lang: String) = MeetingSession.selectTarget(lang)
+
+    fun clearTranscript() = MeetingSession.clearTranscript()
+
+    fun copyTranscript() = MeetingSession.copyTranscript(app)
+
+    fun saveTranscript() = MeetingSession.saveTranscriptText(app)
+
+    fun consumeNotice() = MeetingSession.consumeNotice()
+
+    // ------------------------------------------------------------------ 회의 기록
+
+    fun refreshHistory() {
         viewModelScope.launch(Dispatchers.IO) {
-            engine.prepareTranslation(Lang.KOREAN, lang)
-            engine.prepareTranslation(lang, Lang.KOREAN)
-            ensureTranslated(lang)
+            val running = MeetingSession.currentMeetingId()
+            val list = runCatching { store.list() }.getOrDefault(emptyList())
+                // 아직 진행 중인 회의는 '기록'에 넣지 않습니다(끝나면 자동으로 들어갑니다).
+                .filter { it.id != running }
+            _history.value = list
         }
     }
 
-    /** 화면의 번역 칸이 비어 있는 줄을 모두 번역합니다(언어 전환·발화 직후). */
-    private fun ensureTranslated(target: String) {
-        if (translating) return
-        translating = true
+    fun openMeeting(id: String) {
+        _detail.value = MeetingDetailState(loading = true)
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val snapshot = store.lines()
-                for (line in snapshot) {
-                    if (line.hasTranslation(target)) continue
-                    if (line.original.isBlank()) continue
-                    val text = if (line.sourceLang == target) {
-                        line.original
-                    } else {
-                        engine.translateLine(line.sourceLang, target, line.original)
-                    }
-                    if (text.isNotBlank()) {
-                        store.setTranslation(line.id, target, text)
-                        withContext(Dispatchers.Main) { publish() }
-                    }
-                }
-            } finally {
-                translating = false
-            }
+            val record = runCatching { store.load(id) }.getOrNull()
+            val audio = store.audioFile(id).takeIf { it.isFile }
+            _detail.value = MeetingDetailState(
+                record = record,
+                audio = audio,
+                loading = false,
+                missing = record == null
+            )
+            if (record == null) MeetingSession.notice("회의 기록을 읽지 못했습니다")
         }
     }
 
-    fun clearTranscript() {
-        store.clear()
-        publish()
+    fun closeDetail() {
+        _detail.value = MeetingDetailState()
     }
 
-    fun copyTranscript() {
-        val text = store.plainText(_state.value.targetLang)
-        if (text.isBlank()) {
-            _state.value = _state.value.copy(notice = "복사할 내용이 없습니다")
-            return
-        }
-        val context = getApplication<Application>()
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("지니회의 회의록", text))
-        _state.value = _state.value.copy(notice = "회의록을 복사했습니다")
-    }
-
-    fun saveTranscript() {
-        val text = store.plainText(_state.value.targetLang)
-        if (text.isBlank()) {
-            _state.value = _state.value.copy(notice = "저장할 내용이 없습니다")
-            return
-        }
+    fun deleteMeeting(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val result = MeetingSaver.save(getApplication(), text)
-            val message = result.getOrElse { "저장 실패: ${it.message ?: "알 수 없는 오류"}" }
+            val ok = runCatching { store.delete(id) }.getOrDefault(false)
             withContext(Dispatchers.Main) {
-                _state.value = _state.value.copy(notice = message)
+                closeDetail()
+                refreshHistory()
+                MeetingSession.notice(
+                    if (ok) "회의 기록을 지웠습니다" else "회의 기록을 지우지 못했습니다"
+                )
             }
         }
     }
 
-    fun consumeNotice() {
-        if (_state.value.notice != null) _state.value = _state.value.copy(notice = null)
+    /** 지금 열어 둔 회의의 녹음을 '다운로드/JiniMeeting' 으로 내보냅니다. */
+    fun exportDetailAudio() {
+        val detail = _detail.value
+        val record = detail.record ?: return
+        val file = detail.audio
+        if (file == null) {
+            MeetingSession.notice("이 회의에는 저장된 녹음이 없습니다")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = MeetingExport.exportAudio(app, file, MeetingExport.audioName(record))
+            val message = result.getOrElse { "녹음 저장 실패: ${it.message ?: "알 수 없는 오류"}" }
+            withContext(Dispatchers.Main) { MeetingSession.notice(message) }
+        }
+    }
+
+    /** 지금 열어 둔 회의의 자막을 `.txt` 로 내보냅니다. */
+    fun exportDetailText() {
+        val record = _detail.value.record ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = MeetingExport.exportText(app, record)
+            val message = result.getOrElse { "자막 저장 실패: ${it.message ?: "알 수 없는 오류"}" }
+            withContext(Dispatchers.Main) { MeetingSession.notice(message) }
+        }
+    }
+
+    fun shareDetailAudio() {
+        val detail = _detail.value
+        val record = detail.record ?: return
+        val file = detail.audio ?: run {
+            MeetingSession.notice("이 회의에는 저장된 녹음이 없습니다")
+            return
+        }
+        val shared = MeetingExport.shareAudio(app, file, MeetingExport.audioName(record))
+        if (!shared) MeetingSession.notice("공유할 앱을 찾지 못했습니다")
     }
 
     // ------------------------------------------------------------------ 모델
 
     fun refreshModels() {
+        val modelStore = MeetingSession.modelStore(app)
         val items = Models.all.map { file ->
-            ModelItemState(file, engine.modelStore.bytesOnDisk(file), engine.modelStore.isReady(file))
+            ModelItemState(file, modelStore.bytesOnDisk(file), modelStore.isReady(file))
         }
         _models.value = items
     }
 
     fun downloadMissingModels() {
-        ModelDownloadService.ensureModels(getApplication())
+        ModelDownloadService.ensureModels(app)
     }
 
     fun deleteModel(file: ModelFile) {
         viewModelScope.launch(Dispatchers.IO) {
-            engine.modelStore.delete(file)
+            MeetingSession.modelStore(app).delete(file)
             refreshModels()
         }
     }
 
     fun prepareTranslationPack(source: String, target: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val ok = engine.prepareTranslation(source, target)
+            val ok = MeetingSession.prepareTranslation(app, source, target)
             _packs.value = _packs.value + ("$source>$target" to ok)
         }
-    }
-
-    private fun publish() {
-        _state.value = _state.value.copy(
-            lines = store.lines(),
-            running = engine.isRunning
-        )
-    }
-
-    override fun onCleared() {
-        engine.release()
-        super.onCleared()
     }
 
     // ------------------------------------------------------------ 새 버전(자동 업데이터)
@@ -311,7 +287,6 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
      * 이미 다 받아 둔 새 버전이 있으면 바로 "지금 업데이트할까요?" 를 띄웁니다.
      */
     private fun autoCheckUpdate() {
-        val app = getApplication<Application>()
         val local = BuildConfig.VERSION_NAME
         val ready = UpdateManager.readyVersion(app)
         if (ready != null && VersionMath.isNewer(ready, local) && !UpdateManager.isDeferred(app, ready)) {
@@ -329,7 +304,6 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
     private fun watchUpdate() {
         viewModelScope.launch {
             AppUpdateBus.state.collect { bus ->
-                val app = getApplication<Application>()
                 val local = BuildConfig.VERSION_NAME
                 val current = _update.value
                 val offer = bus.readyVersion?.takeIf { version ->
@@ -352,7 +326,7 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
                 )
                 bus.message?.let { message ->
                     AppUpdateBus.consumeMessage()
-                    _state.value = _state.value.copy(notice = message)
+                    MeetingSession.notice(message)
                 }
             }
         }
@@ -362,26 +336,23 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
     fun checkForUpdate() {
         if (_update.value.checking || _update.value.downloading) return
         _update.value = _update.value.copy(checking = true, error = null, upToDate = false)
-        UpdateService.checkAndDownload(getApplication(), force = true)
+        UpdateService.checkAndDownload(app, force = true)
     }
 
     /** "업데이트" 를 누른 때: 기다림 없이 바로 설치 화면을 엽니다. */
     fun installUpdate() {
-        val app = getApplication<Application>()
         val version = _update.value.offerVersion ?: _update.value.readyVersion ?: return
         val file = UpdateManager.downloadedFile(app, version)
         if (file == null) {
             UpdateManager.forgetReady(app)
             _update.value = _update.value.copy(readyVersion = null, offerVersion = null)
-            _state.value = _state.value.copy(
-                notice = "받아 둔 설치 파일이 없습니다. 설정에서 다시 받아 주세요."
-            )
+            MeetingSession.notice("받아 둔 설치 파일이 없습니다. 설정에서 다시 받아 주세요.")
             return
         }
         if (!UpdateManager.canInstall(app)) {
             val opened = UpdateManager.openUnknownSources(app)
-            _state.value = _state.value.copy(
-                notice = if (opened) {
+            MeetingSession.notice(
+                if (opened) {
                     "설정에서 지니회의의 '알 수 없는 앱 설치'를 허용한 뒤 다시 '업데이트'를 눌러 주세요."
                 } else {
                     "설정에서 지니회의의 '알 수 없는 앱 설치'를 허용해 주세요."
@@ -394,8 +365,8 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
             installing = started,
             offerVersion = if (started) null else _update.value.offerVersion
         )
-        _state.value = _state.value.copy(
-            notice = if (started) {
+        MeetingSession.notice(
+            if (started) {
                 "v$version 설치 화면을 열었습니다. '업데이트'를 눌러 주세요."
             } else {
                 "설치 화면을 열지 못했습니다. GitHub 릴리스에서 직접 받아 주세요."
@@ -406,14 +377,19 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
     /** "나중에" 를 누른 때: 이 버전은 다시 묻지 않습니다(더 새 버전이 나오면 다시 물어봅니다). */
     fun laterUpdate() {
         val version = _update.value.offerVersion
-        if (version != null) UpdateManager.defer(getApplication(), version)
+        if (version != null) UpdateManager.defer(app, version)
         _update.value = _update.value.copy(offerVersion = null, installing = false)
-        _state.value = _state.value.copy(
-            notice = if (version != null) {
+        MeetingSession.notice(
+            if (version != null) {
                 "나중에 업데이트할 수 있습니다. 설정 › 최신 버전에서 다시 설치할 수 있어요."
             } else {
                 null
             }
         )
+    }
+
+    override fun onCleared() {
+        // 진행 중인 회의는 세션(포그라운드 서비스)이 들고 있으므로 여기서 끄지 않습니다.
+        super.onCleared()
     }
 }
