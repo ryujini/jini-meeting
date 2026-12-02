@@ -49,6 +49,14 @@ class UpdateService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val force = intent?.getBooleanExtra(EXTRA_FORCE, false) ?: false
+        // '외부 인터넷 연결'을 꺼 두었으면 확인조차 하지 않습니다(안내만 남기고 바로 내려놓습니다).
+        if (!InternetGate.isAllowed(applicationContext)) {
+            startForegroundCompat(buildProgressNotification(InternetGate.NOTICE, null))
+            AppUpdateBus.notice(InternetGate.NOTICE)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (AppUpdateBus.isRunning()) {
             stopSelf(startId)
             return START_NOT_STICKY
@@ -78,6 +86,11 @@ class UpdateService : Service() {
         val context = applicationContext
         val local = BuildConfig.VERSION_NAME
 
+        // 받아 두는 도중에 설정에서 인터넷을 껐다면 더 나가지 않습니다.
+        if (!InternetGate.isAllowed(context)) {
+            AppUpdateBus.notice(InternetGate.NOTICE)
+            return
+        }
         // 지난번에 미리 받아 둔 새 버전이 있으면 다시 받지 않고 바로 알려 줍니다.
         val ready = UpdateManager.readyVersion(context)
         if (ready != null && VersionMath.isNewer(ready, local)) {
@@ -309,6 +322,10 @@ class UpdateService : Service() {
          * [force] 가 true 면 '나중에'를 눌러 둔 버전이라도 다시 받습니다(설정의 직접 확인).
          */
         fun checkAndDownload(context: Context, force: Boolean = false) {
+            if (!InternetGate.isAllowed(context)) {
+                AppUpdateBus.notice(InternetGate.NOTICE)
+                return
+            }
             if (AppUpdateBus.isRunning()) return
             try {
                 ContextCompat.startForegroundService(

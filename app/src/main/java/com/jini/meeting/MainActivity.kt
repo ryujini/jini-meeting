@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -72,6 +73,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 설정의 '외부 인터넷 연결 허용' 값을 앱이 켜질 때 한 번 읽어 둡니다(기본 켜짐).
+        InternetGate.install(this)
         // 회의 중 화면이 꺼지지 않게 합니다.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContent {
@@ -99,11 +102,11 @@ fun AppRoot(vm: MeetingViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val models by vm.models.collectAsStateWithLifecycle()
     val modelBusy by vm.modelBusy.collectAsStateWithLifecycle()
-    val packs by vm.packs.collectAsStateWithLifecycle()
     val update by vm.update.collectAsStateWithLifecycle()
     val history by vm.history.collectAsStateWithLifecycle()
     val detail by vm.detail.collectAsStateWithLifecycle()
     val modelDownload by ModelDownloadBus.state.collectAsStateWithLifecycle()
+    val internetAllowed by InternetGate.allowed.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -149,10 +152,14 @@ fun AppRoot(vm: MeetingViewModel) {
     }
 
     val openUrl: (String) -> Unit = { url ->
-        runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        }.onFailure {
-            scope.launch { snackbar.showSnackbar("링크를 열 수 없습니다") }
+        if (!InternetGate.isAllowed(context)) {
+            scope.launch { snackbar.showSnackbar(InternetGate.NOTICE) }
+        } else {
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }.onFailure {
+                scope.launch { snackbar.showSnackbar("링크를 열 수 없습니다") }
+            }
         }
     }
 
@@ -183,14 +190,14 @@ fun AppRoot(vm: MeetingViewModel) {
                 modelBusy = modelBusy,
                 modelLabel = modelDownload.label,
                 update = update,
-                packStatus = packs,
+                internetAllowed = internetAllowed,
+                onToggleInternet = { vm.setInternetAllowed(it) },
                 onBack = { screen = SCREEN_MEETING },
                 onCheckUpdate = { vm.checkForUpdate() },
                 onInstallUpdate = { vm.installUpdate() },
                 onOpenUrl = openUrl,
                 onDownloadModels = { vm.downloadMissingModels() },
-                onDeleteModel = { vm.deleteModel(it) },
-                onPreparePack = { source, target -> vm.prepareTranslationPack(source, target) }
+                onDeleteModel = { vm.deleteModel(it) }
             )
 
             SCREEN_HISTORY -> HistoryScreen(
@@ -227,9 +234,9 @@ fun AppRoot(vm: MeetingViewModel) {
             else -> MeetingScaffold(
                 state = state,
                 modelDownload = modelDownload,
+                internetAllowed = internetAllowed,
                 onOpenHistory = openHistory,
                 onOpenSettings = { vm.refreshModels(); screen = SCREEN_SETTINGS },
-                onSelectTarget = { vm.selectTarget(it) },
                 onToggleRecording = onToggleRecording,
                 onCopy = { vm.copyTranscript() },
                 onSave = { vm.saveTranscript() },
@@ -254,9 +261,9 @@ fun AppRoot(vm: MeetingViewModel) {
 private fun MeetingScaffold(
     state: MeetingUiState,
     modelDownload: ModelDownloadState,
+    internetAllowed: Boolean,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
-    onSelectTarget: (String) -> Unit,
     onToggleRecording: () -> Unit,
     onCopy: () -> Unit,
     onSave: () -> Unit,
@@ -297,7 +304,6 @@ private fun MeetingScaffold(
         bottomBar = {
             MeetingBottomBar(
                 state = state,
-                onSelectTarget = onSelectTarget,
                 onToggleRecording = onToggleRecording,
                 onCopy = onCopy,
                 onSave = onSave,
@@ -313,12 +319,42 @@ private fun MeetingScaffold(
         ) {
             if (state.running) RecordingBanner(state.level)
             if (modelDownload.running && !state.running) ModelDownloadBanner(modelDownload)
+            if (!internetAllowed) InternetOffBanner()
             TranscriptPane(
                 lines = state.lines,
-                targetLang = state.targetLang,
                 modifier = Modifier.weight(1f)
             )
+            // 회의를 마치면 기록으로 들어가지 않아도 바로 녹음을 들어 볼 수 있습니다.
+            val finished = state.lastFinished
+            if (!state.running && finished != null) {
+                LastMeetingCard(finished = finished, onOpenHistory = onOpenHistory)
+            }
         }
+    }
+}
+
+/** '외부 인터넷 연결'을 꺼 둔 동안 조용히 알려 주는 얇은 띠. */
+@Composable
+private fun InternetOffBanner() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            Icons.Filled.CloudOff,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(14.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            "외부 인터넷 연결 꺼짐 · 폰 안 기능만 동작합니다",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

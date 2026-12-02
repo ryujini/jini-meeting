@@ -39,6 +39,8 @@ class TranslatorHub(
     /** 언어팩을 내려받아 바로 쓸 수 있게 만듭니다. 이미 준비됐으면 즉시 true. */
     fun prepare(source: String, target: String): Boolean {
         if (source == target) return true
+        // '외부 인터넷 연결'을 꺼 두었으면 언어팩을 내려받지 않습니다.
+        if (!InternetGate.isAllowed(context)) return false
         val key = pairKey(source, target)
         if (prepared.contains(key)) return true
         val translator = translatorFor(source, target) ?: return false
@@ -61,6 +63,8 @@ class TranslatorHub(
         val key = pairKey(source, target)
         return try {
             if (!prepared.contains(key)) {
+                // 언어팩이 없을 때만 인터넷이 필요합니다(이미 받은 팩은 오프라인으로 동작).
+                if (!InternetGate.isAllowed(context)) return ""
                 onStatus("번역 언어팩 준비 중 · ${Lang.label(source)}→${Lang.label(target)}")
                 Tasks.await(translator.downloadModelIfNeeded(DownloadConditions.Builder().build()))
                 prepared.add(key)

@@ -302,7 +302,6 @@ fun MeetingDetailScreen(
                 )
                 TranscriptPane(
                     lines = record.lines,
-                    targetLang = record.targetLang,
                     modifier = Modifier.weight(1f)
                 )
             }

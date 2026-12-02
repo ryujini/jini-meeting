@@ -184,6 +184,12 @@ object AppUpdateBus {
         _state.value = AppUpdateState(error = message, message = message)
     }
 
+    /** 하지 않고 넘어갔다는 안내만 남길 때(예: '외부 인터넷 연결' 꺼짐). 오류로 보이지 않습니다. */
+    @Synchronized
+    fun notice(message: String) {
+        _state.value = AppUpdateState(message = message, label = message)
+    }
+
     @Synchronized
     fun ready(version: String, message: String) {
         _state.value = AppUpdateState(readyVersion = version, version = version, message = message)

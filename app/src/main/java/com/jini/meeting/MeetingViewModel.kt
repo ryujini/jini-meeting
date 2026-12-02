@@ -85,6 +85,7 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
     private var pendingStart = false
 
     init {
+        InternetGate.install(application)
         MeetingSession.attach(application)
         refreshModels()
         watchModelDownload()
@@ -142,6 +143,13 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
         if (MeetingSession.isRunning()) {
             MeetingSessionService.stop(app)
         } else if (!MeetingSession.modelStore(app).isCoreReady()) {
+            // 인터넷을 꺼 둔 상태에서는 모델을 받을 수 없으니 그 사실을 먼저 알려 줍니다.
+            if (!InternetGate.isAllowed(app)) {
+                MeetingSession.notice(
+                    "음성 인식 모델이 아직 없습니다. 설정에서 '외부 인터넷 연결 허용'을 켜고 한 번만 받아 주세요"
+                )
+                return
+            }
             // 처음 한 번은 모델을 받아야 합니다. 받는 동안 화면이 막히지 않고,
             // 다 받으면(핵심 모델이 준비되면) 회의가 저절로 시작됩니다.
             pendingStart = true
@@ -149,6 +157,23 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
             ModelDownloadService.ensureModels(app)
         } else {
             startSession()
+        }
+    }
+
+    /**
+     * 설정의 '외부 인터넷 연결 허용' 스위치(기본 켜짐).
+     * 끄면 업데이트 확인·모델 내려받기를 멈추고, 다시 켜면 밀렸던 일을 이어서 합니다.
+     */
+    fun setInternetAllowed(allowed: Boolean) {
+        InternetGate.setAllowed(app, allowed)
+        if (allowed) {
+            MeetingSession.notice("외부 인터넷 연결을 켰습니다")
+            autoCheckUpdate()
+            ModelDownloadService.ensureModelsIfNeeded(app)
+        } else {
+            MeetingSession.notice(
+                "외부 인터넷 연결을 껐습니다. 폰 안에서 도는 기능(녹음·음성 인식·다시 듣기)만 동작합니다"
+            )
         }
     }
 
@@ -263,6 +288,10 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun downloadMissingModels() {
+        if (!InternetGate.isAllowed(app)) {
+            MeetingSession.notice(InternetGate.NOTICE)
+            return
+        }
         ModelDownloadService.ensureModels(app)
     }
 
@@ -297,6 +326,8 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
             )
             return
         }
+        // '외부 인터넷 연결'을 꺼 두었으면 확인하지 않습니다(설정 화면에서 안내).
+        if (!InternetGate.isAllowed(app)) return
         UpdateService.checkAndDownload(app, force = false)
     }
 
@@ -335,6 +366,11 @@ class MeetingViewModel(application: Application) : AndroidViewModel(application)
     /** 설정의 '최신 버전 확인' — '나중에'를 눌러 둔 버전이라도 다시 받습니다. */
     fun checkForUpdate() {
         if (_update.value.checking || _update.value.downloading) return
+        if (!InternetGate.isAllowed(app)) {
+            _update.value = _update.value.copy(error = InternetGate.NOTICE)
+            MeetingSession.notice(InternetGate.NOTICE)
+            return
+        }
         _update.value = _update.value.copy(checking = true, error = null, upToDate = false)
         UpdateService.checkAndDownload(app, force = true)
     }

@@ -16,6 +16,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/** 방금 끝난 회의의 녹음. 메인 화면에서 곧바로 다시 들을 수 있게 상태로 넘깁니다. */
+data class FinishedMeeting(
+    val id: String,
+    val title: String,
+    /** 녹음 파일(녹음이 없으면 null). */
+    val audio: File?,
+    val durationMs: Long,
+    val lineCount: Int
+)
+
 /** 회의 화면과 아래쪽 조작부가 함께 보는 상태. */
 data class MeetingUiState(
     val running: Boolean = false,
@@ -26,7 +36,9 @@ data class MeetingUiState(
     val level: Float = 0f,
     val notice: String? = null,
     /** 진행 중인 회의의 시작 시각(알림바 경과 시간에 씁니다). 0 이면 회의 중이 아님. */
-    val startedAt: Long = 0L
+    val startedAt: Long = 0L,
+    /** 방금 끝난 회의(메인 화면 재생 카드). 없으면 null. */
+    val lastFinished: FinishedMeeting? = null
 )
 
 /**
@@ -130,7 +142,8 @@ object MeetingSession {
             targetLang = record.targetLang,
             error = null,
             notice = null,
-            startedAt = now
+            startedAt = now,
+            lastFinished = null
         )
         engine.start()
         return true
@@ -168,14 +181,27 @@ object MeetingSession {
         if (meetingStore != null) {
             if (meaningful) meetingStore.save(finished) else meetingStore.delete(finished.id)
         }
+        // 회의 기록으로 들어가지 않아도 메인 화면에서 바로 다시 들을 수 있게 남깁니다.
+        val justFinished = if (durationMs > 0L) {
+            FinishedMeeting(
+                id = finished.id,
+                title = finished.title,
+                audio = meetingStore?.audioFile(finished.id)?.takeIf { it.isFile },
+                durationMs = durationMs,
+                lineCount = snapshot.count { !it.partial }
+            )
+        } else {
+            null
+        }
         _state.value = _state.value.copy(
             running = false,
             level = 0f,
             startedAt = 0L,
-            status = if (meaningful) {
-                "$reason · 회의 기록에 저장했습니다. 기록에서 다시 들을 수 있어요"
-            } else {
-                reason
+            lastFinished = justFinished,
+            status = when {
+                justFinished != null -> "$reason · 아래에서 방금 녹음을 바로 들어 보세요"
+                meaningful -> "$reason · 회의 기록에 저장했습니다. 기록에서 다시 들을 수 있어요"
+                else -> reason
             }
         )
         MeetingSessionService.stopQuietly(appContext)
@@ -184,6 +210,11 @@ object MeetingSession {
     // ------------------------------------------------------------------ 화면 명령
 
     fun selectTarget(lang: String) {
+        // 지금은 한국어 전용이라 언어를 바꾸지 않습니다(번역 UI 주석 처리).
+        if (!Lang.TRANSLATION_ENABLED) {
+            if (lang != Lang.KOREAN) notice("지금은 한국어 전용입니다")
+            return
+        }
         if (lang == _state.value.targetLang) return
         _state.value = _state.value.copy(targetLang = lang)
         engineRef?.targetLang = lang
@@ -360,7 +391,7 @@ object MeetingSession {
             )
             publish()
             saveSoon()
-            if (translation.isBlank()) translateMissing(_state.value.targetLang)
+            if (Lang.TRANSLATION_ENABLED && translation.isBlank()) translateMissing(_state.value.targetLang)
         }
 
         override fun onLevel(level: Float) {

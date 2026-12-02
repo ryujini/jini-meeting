@@ -128,9 +128,9 @@ class MeetingEngine(private val context: Context) {
                 prepareEngines()
                 if (!isRunning) return@launch
 
-                // 번역 언어팩(수십 MB)은 회의 시작을 막지 않습니다. 한국어 회의(번역 끄기)면
-                // 아예 받지 않고, 다른 언어를 골랐을 때만 뒤에서 미리 준비합니다.
-                if (targetLang != Lang.KOREAN) {
+                // 번역 언어팩(수십 MB)은 회의 시작을 막지 않습니다. 지금은 한국어 전용이라 받지 않습니다.
+                // (번역을 다시 켈 때: targetLang != Lang.KOREAN 이면 뒤에서 prepare)
+                if (Lang.TRANSLATION_ENABLED && targetLang != Lang.KOREAN) {
                     launch { runCatching { translator.prepare(Lang.KOREAN, targetLang) } }
                 }
 
@@ -431,8 +431,11 @@ class MeetingEngine(private val context: Context) {
         val sourceLang = Lang.detect(recognized.second, text)
         val embedding = embeddingOf(samples)
         val speaker = tracker.assign(embedding, durationMs)
-        val target = targetLang
-        val translation = if (sourceLang == target) text else translator.translate(sourceLang, target, text)
+        // 한국어 전용: 번역 없이 원문만 남깁니다.
+        // (번역을 다시 켈 때 아래 두 줄의 주석을 풀고 translation = "" 를 지우세요)
+        // val target = targetLang
+        // val translation = if (sourceLang == target) text else translator.translate(sourceLang, target, text)
+        val translation = ""
         if (!isRunning) return
         post { listener?.onFinal(speaker, text, translation, sourceLang, durationMs) }
     }
@@ -442,8 +445,10 @@ class MeetingEngine(private val context: Context) {
         val text = clean(recognized.first)
         if (text.isEmpty()) return
         val sourceLang = Lang.detect(recognized.second, text)
-        val target = targetLang
-        val translation = if (sourceLang == target) text else translator.translate(sourceLang, target, text)
+        // 한국어 전용: 듣는 중인 발화도 원문만 보여 줍니다(번역 주석 처리).
+        // val target = targetLang
+        // val translation = if (sourceLang == target) text else translator.translate(sourceLang, target, text)
+        val translation = ""
         if (!isRunning) return
         val speaker = tracker.lastLabel()
         post { listener?.onPartial(speaker, text, translation, sourceLang) }

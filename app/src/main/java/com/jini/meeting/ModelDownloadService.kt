@@ -49,6 +49,14 @@ class ModelDownloadService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        // '외부 인터넷 연결'을 꺼 두었으면 내려받지 않습니다(폰에 있는 모델로만 동작).
+        if (!InternetGate.isAllowed(applicationContext)) {
+            startForegroundCompat(buildNotification(InternetGate.NOTICE, indeterminate = true))
+            ModelDownloadBus.finish(InternetGate.NOTICE, success = false)
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         // 다른 다운로드가 이미 돌고 있으면 겹쳐 받지 않습니다.
         if (ModelDownloadBus.isRunning()) {
             stopSelf(startId)
@@ -85,6 +93,10 @@ class ModelDownloadService : Service() {
      */
     private suspend fun work() {
         val store = ModelStore(applicationContext)
+
+        if (!InternetGate.isAllowed(applicationContext)) {
+            throw IllegalStateException(InternetGate.NOTICE)
+        }
 
         if (!store.isCoreReady()) {
             publish(DownloadProgress.of("음성 인식 모델 내려받는 중", 0L, Models.core.sumOf { it.expectedBytes }))

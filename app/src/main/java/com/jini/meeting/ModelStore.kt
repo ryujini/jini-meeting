@@ -105,6 +105,11 @@ class ModelStore(private val context: Context) {
             if (target.isFile && target.length() >= file.expectedBytes - 4096) return@withContext true
 
             val url = file.url ?: return@withContext false
+            // 설정의 '외부 인터넷 연결'을 꺼 두었으면 내려받지 않습니다(폰에 있는 모델만 씀).
+            if (!InternetGate.isAllowed(context)) {
+                Log.w(TAG, "external network blocked by settings: ${file.id}")
+                return@withContext false
+            }
             repeat(3) { attempt ->
                 if (fetch(url, target, file.expectedBytes, onProgress)) return@withContext true
                 Log.w(TAG, "download attempt ${attempt + 1} failed for ${file.id}")

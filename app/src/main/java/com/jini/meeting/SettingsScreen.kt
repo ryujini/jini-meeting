@@ -25,6 +25,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -45,14 +46,14 @@ fun SettingsScreen(
     modelBusy: Boolean,
     modelLabel: String,
     update: AppUpdateUi,
-    packStatus: Map<String, Boolean>,
+    internetAllowed: Boolean,
+    onToggleInternet: (Boolean) -> Unit,
     onBack: () -> Unit,
     onCheckUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onDownloadModels: () -> Unit,
-    onDeleteModel: (ModelFile) -> Unit,
-    onPreparePack: (String, String) -> Unit
+    onDeleteModel: (ModelFile) -> Unit
 ) {
     Scaffold(
         topBar = {
@@ -158,6 +159,46 @@ fun SettingsScreen(
                 }
             }
 
+            SectionCard("외부 인터넷 연결") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "외부 인터넷 연결 허용",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            if (internetAllowed) {
+                                "켜짐 · 새 버전 확인과 음성 모델 내려받기를 합니다"
+                            } else {
+                                "꺼짐 · 폰 안에서 도는 기능만 씁니다"
+                            },
+                            fontSize = 11.sp,
+                            color = if (internetAllowed) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Switch(checked = internetAllowed, onCheckedChange = onToggleInternet)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    if (internetAllowed) {
+                        "끄면 업데이트 확인·음성 모델 내려받기·릴리스 페이지 열기를 하지 않습니다. " +
+                            "음성 인식·녹음·다시 듣기·자막 보기는 인터넷 없이도 그대로 동작합니다."
+                    } else {
+                        "음성 인식·녹음·다시 듣기·자막 보기는 그대로 동작합니다. " +
+                            "새 버전 확인·음성 모델 내려받기·릴리스 페이지 열기는 멈춰 있습니다."
+                    },
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             SectionCard("온디바이스 모델") {
                 Text(
                     "처음 한 번만 내려받으면 그 뒤로는 인터넷 없이 회의할 수 있습니다.",
@@ -184,50 +225,23 @@ fun SettingsScreen(
                 }
             }
 
-            SectionCard("번역 언어팩 (ML Kit)") {
-                Text(
-                    "번역 언어팩은 폰 안에서 번역할 때 쓰는 작은 사전입니다. 처음 번역할 때 자동으로 받습니다.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(10.dp))
-                Lang.targets.forEach { code ->
-                    val pairKey = "${Lang.KOREAN}>$code"
-                    val reverseKey = "$code>${Lang.KOREAN}"
-                    if (code == Lang.KOREAN) return@forEach
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "한국어 → ${Lang.label(code)} · ${Lang.label(code)} → 한국어",
-                                fontSize = 13.sp
-                            )
-                            Text(
-                                if (packStatus[pairKey] == true && packStatus[reverseKey] == true) "준비됨"
-                                else "필요할 때 자동으로 받음",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        TextButton(
-                            onClick = {
-                                onPreparePack(Lang.KOREAN, code)
-                                onPreparePack(code, Lang.KOREAN)
-                            }
-                        ) {
-                            Text(if (packStatus[pairKey] == true) "확인" else "지금 받기")
-                        }
-                    }
-                }
-            }
+            // --- 번역 언어팩(ML Kit) 설정 (주석 처리) ---------------------------------
+            // 지금은 한국어 전용이라 번역 언어팩을 받지 않습니다. 번역을 다시 켈 때 되살리세요.
+            // SectionCard("번역 언어팩 (ML Kit)") {
+            //     Text(
+            //         "번역 언어팩은 폰 안에서 번역할 때 쓰는 작은 사전입니다. 처음 번역할 때 자동으로 받습니다.",
+            //         fontSize = 12.sp,
+            //         color = MaterialTheme.colorScheme.onSurfaceVariant
+            //     )
+            //     ...
+            // }
+            // -------------------------------------------------------------------------
 
             SectionCard("개인정보") {
                 Text(
-                    "음성과 회의 내용은 폰 밖으로 나가지 않습니다. 음성 인식·화자 구분·번역 모두 " +
-                        "기기 안에서 처리하고, 외부 서버로 보내는 것은 모델 파일을 내려받는 통신과 " +
-                        "업데이트 확인뿐입니다.",
+                    "음성과 회의 내용은 폰 밖으로 나가지 않습니다. 음성 인식·화자 구분 모두 " +
+                        "기기 안에서 처리합니다. 외부 서버로 나가는 것은 음성 모델을 내려받는 통신과 " +
+                        "새 버전 확인뿐이며, 이는 위 '외부 인터넷 연결 허용'을 끄면 멈춥니다.",
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

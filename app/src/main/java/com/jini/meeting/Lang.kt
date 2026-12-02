@@ -13,7 +13,14 @@ object Lang {
     const val ENGLISH = "en"
     const val CHINESE = "zh"
 
-    /** 번역 대상으로 고를 수 있는 언어 (버튼 순서 그대로). */
+    /**
+     * 번역 기능(일본어·영어·중국어 선택 UI)은 사용자 요청으로 잠시 주석 처리해 두었습니다.
+     * 지금은 **한국어 전용**으로 원문만 받아씁니다. 다시 켈 때는 이 값을 true 로 바꾸고
+     * MeetingScreen 의 번역 칸·언어 버튼 주석을 풀면 됩니다.
+     */
+    const val TRANSLATION_ENABLED = false
+
+    /** 번역 대상으로 고를 수 있는 언어 (버튼 순서 그대로). 지금은 화면에 쓰지 않습니다. */
     val targets: List<String> = listOf(KOREAN, JAPANESE, ENGLISH, CHINESE)
 
     fun label(code: String): String = when (code) {
